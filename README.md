@@ -43,3 +43,9 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 </details>
+
+### Mouse movement recording
+
+Enable **Record mouse movements** before pressing Record or F8. It starts off each time Flint opens. Clicks and scrolling still use their recorded positions when it is off. This setting affects new recordings only.
+
+Flint samples changing screen coordinates about every 33 ms and keeps the final point before other inputs or stopping. Each **Move pointer** step includes its own delay. Double-click a step to edit its coordinates or delay. Use F8 or F10 to stop without recording the path back to the Stop button. Older Flint versions cannot open macros containing these new steps.

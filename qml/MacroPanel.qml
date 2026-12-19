@@ -18,8 +18,8 @@ Basic.Pane {
     signal showRequested()
     readonly property color ink: dark ? "#e9eaeb" : "#222427"
     readonly property color muted: dark ? "#a0a2a5" : "#676b70"
-    readonly property var actionTypes: ["click", "press", "hold", "scroll", "wait"]
-    readonly property var actionNames: ["Click", "Press key", "Hold input", "Scroll", "Wait"]
+    readonly property var actionTypes: ["click", "press", "hold", "scroll", "wait", "pointer"]
+    readonly property var actionNames: ["Click", "Press key", "Hold input", "Scroll", "Wait", "Move pointer"]
     readonly property bool keyboardAction: draft.type === "press" || (draft.type === "hold" && draft.button === 0)
     readonly property bool fixedPosition: keyboardAction ? !!draft.keyLocation : !!draft.fixed
     padding: 0
@@ -104,7 +104,7 @@ Basic.Pane {
         next[key] = value
         draft = next
     }
-    function requestRecording() { macro.startRecording() }
+    function requestRecording() { macro.startRecording(recordMoves.checked) }
 
     Connections {
         target: macro
@@ -182,7 +182,7 @@ Basic.Pane {
         id: addMenu
         y: header.height + 58
         Repeater {
-            model: panel.actionNames.slice(0, 5)
+            model: panel.actionNames
             ActionItem {
                 required property int index
                 required property string modelData
@@ -247,7 +247,7 @@ Basic.Pane {
                     text: index + 1; color: panel.muted; font.pixelSize: 11
                 }
                 Text {
-                    anchors.left: parent.left; anchors.leftMargin: 37
+                    anchors.left: parent.left; anchors.leftMargin: panel.stepCount >= 10000 ? 51 : 37
                     anchors.right: parent.right; anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.summary; color: panel.ink; font.pixelSize: 12
@@ -285,7 +285,7 @@ Basic.Pane {
     FlintCard {
         id: playback
         anchors.bottom: parent.bottom
-        width: parent.width; height: 222
+        width: parent.width; height: 251
         dark: panel.dark
         Column {
             anchors.fill: parent; anchors.margins: 10
@@ -349,6 +349,19 @@ Basic.Pane {
                 }
                 Text { width: 14; anchors.verticalCenter: parent.verticalCenter; text: "×"; color: panel.muted; font.pixelSize: 12 }
             }
+            Basic.CheckBox {
+                id: recordMoves
+                objectName: "recordMouseMoves"
+                height: 22
+                checked: false
+                enabled: !macro.busy
+                text: "Record mouse movements"
+                palette.windowText: panel.ink
+                palette.text: panel.ink
+                font.pixelSize: 12
+                Basic.ToolTip.visible: hovered
+                Basic.ToolTip.text: "Sample the pointer about 30 times per second. Clicks keep their positions either way."
+            }
             Row {
                 width: parent.width; height: 36; spacing: 6
                 FlintButton { width: (parent.width - 12) / 3; height: 36; label: "Record"; dark: panel.dark; enabled: !macro.busy; onClicked: panel.requestRecording() }
@@ -406,7 +419,7 @@ Basic.Pane {
             }
             Row {
                 width: parent.width; height: 30
-                visible: panel.draft.type !== "wait"
+                visible: panel.draft.type !== "wait" && panel.draft.type !== "pointer"
                 Text { width: 100; anchors.verticalCenter: parent.verticalCenter; text: "Position"; color: panel.ink }
                 SegmentedControl { width: parent.width - 100; height: 30; options: ["Cursor", "Fixed"]; currentIndex: panel.fixedPosition ? 1 : 0; dark: panel.dark; onActivated: function(index) { panel.update(panel.keyboardAction ? "keyLocation" : "fixed", index === 1) } }
             }
@@ -421,9 +434,9 @@ Basic.Pane {
             }
             Row {
                 width: parent.width; height: 30
-                visible: panel.draft.type === "wait" || panel.draft.type === "hold"
-                Text { width: 124; anchors.verticalCenter: parent.verticalCenter; text: "Duration (ms)"; color: panel.ink }
-                NumberField { width: parent.width - 124; height: 30; from: 0; to: panel.draft.type === "wait" ? 7200000 : 3600000; value: panel.draft.durationMs || 0; dark: panel.dark; hint: panel.draft.type === "wait" ? "Time to wait in milliseconds" : "Time to hold the input"; onValueModified: panel.update("durationMs", value) }
+                visible: panel.draft.type === "pointer" || panel.draft.type === "wait" || panel.draft.type === "hold"
+                Text { width: 124; anchors.verticalCenter: parent.verticalCenter; text: panel.draft.type === "pointer" ? "Delay (ms)" : "Duration (ms)"; color: panel.ink }
+                NumberField { width: parent.width - 124; height: 30; from: 0; to: panel.draft.type === "wait" ? 7200000 : 3600000; value: panel.draft.durationMs || 0; dark: panel.dark; hint: panel.draft.type === "pointer" ? "Delay before moving" : panel.draft.type === "wait" ? "Time to wait in milliseconds" : "Time to hold the input"; onValueModified: panel.update("durationMs", value) }
             }
             Row {
                 width: parent.width; height: 30

@@ -59,7 +59,9 @@ LRESULT CALLBACK mouseProc(int code, WPARAM message, LPARAM data) {
             case WM_XBUTTONDOWN: button = HIWORD(mouse->mouseData) == XBUTTON1 ? 4 : 5; down = true; break;
             case WM_XBUTTONUP: button = HIWORD(mouse->mouseData) == XBUTTON1 ? 4 : 5; break;
             case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: wheel = static_cast<short>(HIWORD(mouse->mouseData)); break;
-            case WM_MOUSEMOVE: return CallNextHookEx(nullptr, code, message, data);
+            case WM_MOUSEMOVE:
+                recorder->recordMove(mouse->pt.x, mouse->pt.y);
+                return CallNextHookEx(nullptr, code, message, data);
             default: return CallNextHookEx(nullptr, code, message, data);
             }
             recorder->recordMouse(button, down, mouse->pt.x, mouse->pt.y, wheel, message == WM_MOUSEHWHEEL);
@@ -250,13 +252,14 @@ QString MacroBackend::summary(const QVariantMap& s) const {
     else if (t == "press") result = QString("Press %1 × %2").arg(s["key"].toString()).arg(s["count"].toInt());
     else if (t == "hold") result = QString("Hold %1 for %2 ms").arg(s["button"].toInt() ? buttonLabel(s["button"].toInt()) : s["key"].toString()).arg(s["durationMs"].toInt());
     else if (t == "scroll") result = QString("Scroll %1 %2 notch(es)").arg(s["amount"].toInt() >= 0 ? (s["horizontal"].toBool() ? "right" : "up") : (s["horizontal"].toBool() ? "left" : "down")).arg(std::abs(s["amount"].toInt()) / 120.0);
+    else if (t == "pointer") result = QString("Move to %1 after %2 ms").arg(position).arg(s["durationMs"].toInt());
     else if (t == "wait") result = QString("Wait %1 ms").arg(s["durationMs"].toInt());
     if (s["keyLocation"].toBool() && (t == "press" || (t == "hold" && !s["button"].toInt()))) result += " at " + position;
     return result;
 }
 bool MacroBackend::validateStep(const QVariantMap& s, QString& error) const {
     const QString type = s["type"].toString();
-    if (!QStringList{"click", "press", "hold", "move", "scroll", "wait", "keyDown", "keyUp", "mouseDown", "mouseUp"}.contains(type)) { error = "Unknown action type"; return false; }
+    if (!QStringList{"click", "press", "hold", "move", "scroll", "pointer", "wait", "keyDown", "keyUp", "mouseDown", "mouseUp"}.contains(type)) { error = "Unknown action type"; return false; }
     const auto range = [&](const char* key, int min, int max) {
         if (!s.contains(key)) return false;
         bool ok = false; const double number = s[key].toDouble(&ok);
@@ -279,8 +282,8 @@ bool MacroBackend::validateStep(const QVariantMap& s, QString& error) const {
 bool MacroBackend::putStep(int index, const QVariantMap& value) {
     if (busy() || index < -1 || index >= steps_.size() || (index == -1 && steps_.size() >= MaxSteps)) return false;
     auto step = value;
-    if (!QStringList{"click", "press", "hold", "scroll", "wait"}.contains(step["type"].toString())) {
-        setStatus("Choose Click, Press key, Hold input, Scroll, or Wait"); return false;
+    if (!QStringList{"click", "press", "hold", "scroll", "pointer", "wait"}.contains(step["type"].toString())) {
+        setStatus("Choose Click, Press key, Hold input, Scroll, Move pointer, or Wait"); return false;
     }
     step["delayMs"] = 0;
     if (step.value("recordedKey").toBool() && step["key"].toString() != keyLabel(step["keyCode"].toInt()))
@@ -438,7 +441,7 @@ void MacroBackend::saveSession() {
     const auto bytes = documentBytes(true);
     if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) file.commit();
 }
-void MacroBackend::startRecording() {
+void MacroBackend::startRecording(bool includeMoves) {
     if (busy()) return;
     clicker_->stop();
     keyboardHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, GetModuleHandleW(nullptr), 0);
@@ -448,19 +451,34 @@ void MacroBackend::startRecording() {
         if (mouseHook_) UnhookWindowsHookEx(static_cast<HHOOK>(mouseHook_));
         keyboardHook_ = mouseHook_ = nullptr; setStatus("Windows could not start the recorder"); return;
     }
-    checkpoint(); recorded_.clear(); recordedKeys_.clear(); recordedButtons_.clear();
+    recorded_.clear(); recordedKeys_.clear(); recordedButtons_.clear();
+    sampler_ = PointerSampler(includeMoves);
     lastRecordTime_ = 0; recordClock_.start();
     recording_ = true; recorder = this; clicker_->setMacroActive(true);
     emit stateChanged(); emit documentChanged(); reportProgress(true);
     setStatus("Recording · F8 or F10 to stop");
 }
-void MacroBackend::appendRecorded(QVariantMap step) {
+void MacroBackend::recordMove(int x, int y) {
+    if (recording_ && sampler_.enabled()) appendPoint(sampler_.observe(x, y, recordClock_.elapsed()));
+}
+void MacroBackend::appendPoint(std::optional<PointerSampler::Point> point) {
+    if (!point) return;
+    auto step = defaultStep("pointer");
+    step["x"] = point->x;
+    step["y"] = point->y;
+    step["durationMs"] = 0;
+    appendRecorded(step, point->time);
+}
+void MacroBackend::appendRecorded(QVariantMap step, qint64 time) {
+    if (time < 0) {
+        appendPoint(sampler_.flush());
+        time = recordClock_.elapsed();
+    }
     if (!recording_ || recorded_.size() >= MaxSteps) return;
-    const auto time = recordClock_.elapsed();
     step["delayMs"] = int(std::min<qint64>(3600000, time - lastRecordTime_));
     recorded_.append(step); lastRecordTime_ = time;
     reportProgress();
-    if (recorded_.size() >= MaxSteps - 512) QTimer::singleShot(0, this, [this] { if (recording_) { stop(); setStatus("Recording reached its step limit"); } });
+    if (recorded_.size() == MaxSteps - 512) QTimer::singleShot(0, this, [this] { if (recording_) { stop(); setStatus("Recording reached its step limit"); } });
 }
 void MacroBackend::recordKeyboard(unsigned int key, bool down, bool extended) {
     if (!recording_ || reserved(key) || key == 0 || key > 255) return;
@@ -516,6 +534,7 @@ QVariantList MacroBackend::normalizeSteps(const QVariantList& input) const {
             } else if (active.contains(code)) { finish(active[code]); active.erase(code); }
             continue;
         }
+        if (type == "pointer") time += s["durationMs"].toInt();
         actions.append({s, time});
         if (type == "hold") time += s["durationMs"].toInt() - s.value("overlapMs").toInt();
         else if (type == "click" || type == "press") time += double(s["count"].toInt() - 1) * s["intervalMs"].toInt();
@@ -533,7 +552,13 @@ QVariantList MacroBackend::normalizeSteps(const QVariantList& input) const {
     for (int i = 0; i < actions.size(); ++i) {
         auto s = actions[i].step; const auto type = s["type"].toString();
         const double start = actions[i].start;
-        wait(start - cursor); cursor = start;
+        // Store the pause on the move itself to avoid a second row per sample.
+        if (type == "pointer") {
+            const double delay = std::min(3600000.0, start - cursor);
+            wait(start - cursor - delay);
+            s["durationMs"] = int(delay);
+        } else wait(start - cursor);
+        cursor = start;
         if (type == "hold") {
             const double end = start + s["durationMs"].toInt();
             const double next = i + 1 < actions.size() ? actions[i + 1].start : std::max(end, time);
@@ -563,7 +588,12 @@ bool MacroBackend::compile() {
             event.at = cursor + offset; event.order = order++; events_.append(event);
         };
         if (type == "wait") { add(base); cursor += s["durationMs"].toInt(); add(base); }
-        else if (type == "scroll") {
+        else if (type == "pointer") {
+            cursor += s["durationMs"].toInt();
+            base.kind = Event::Move;
+            base.positioned = true;
+            add(base);
+        } else if (type == "scroll") {
             base.kind = Event::Wheel; base.amount = s["amount"].toInt(); base.horizontal = s["horizontal"].toBool(); add(base);
         } else {
             const bool hold = type == "hold";
@@ -598,6 +628,7 @@ bool MacroBackend::dispatch(const Event& event) {
         const int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
         if (event.x < left || event.y < top || event.x >= left + GetSystemMetrics(SM_CXVIRTUALSCREEN) || event.y >= top + GetSystemMetrics(SM_CYVIRTUALSCREEN)) return false;
         if (!SetCursorPos(event.x, event.y)) return false;
+        if (event.kind == Event::Move) return true;
     }
     INPUT input{};
     if (event.kind == Event::Key) {
@@ -664,10 +695,12 @@ void MacroBackend::tick() {
     playbackTimer_.start(1); // Yield between batches, including zero-gap repeated actions.
 }
 void MacroBackend::stop(bool fromButton) {
+    bool trimmed = false;
     playbackTimer_.stop();
     pending_ = {};
     events_ = {}; events_.squeeze();
     if (recording_) {
+        appendPoint(sampler_.flush());
         recording_ = false; recorder = nullptr;
         UnhookWindowsHookEx(static_cast<HHOOK>(keyboardHook_)); UnhookWindowsHookEx(static_cast<HHOOK>(mouseHook_));
         keyboardHook_ = mouseHook_ = nullptr;
@@ -677,6 +710,7 @@ void MacroBackend::stop(bool fromButton) {
             for (int i = recorded_.size() - 1; i >= 0; --i) {
                 auto s = recorded_[i].toMap();
                 const auto type = s["type"].toString();
+                if (type == "pointer") continue;
                 if (s["button"].toInt() != 1 || !s["_ownWindow"].toBool()) break;
                 if (type == "mouseUp" && !foundRelease) foundRelease = true;
                 else if (type != "mouseDown" || !foundRelease) break;
@@ -684,6 +718,10 @@ void MacroBackend::stop(bool fromButton) {
                 if (type == "mouseDown") break;
             }
         }
+        // A click on Stop alone leaves only timing markers.
+        if (fromButton && std::all_of(recorded_.cbegin(), recorded_.cend(), [](const QVariant& value) {
+                return value.toMap().value("type").toString() == "move";
+            })) recorded_.clear();
         if (!recorded_.isEmpty()) {
             auto wait = defaultStep("wait");
             wait["durationMs"] = int(std::min<qint64>(3600000, recordClock_.elapsed() - lastRecordTime_));
@@ -692,11 +730,21 @@ void MacroBackend::stop(bool fromButton) {
         // Close any inputs still held when recording was stopped.
         for (const auto& [key, extended] : recordedKeys_) { auto s = defaultStep("keyUp"); s["keyCode"] = key; s["key"] = keyLabel(key); s["extended"] = extended; recorded_.append(s); }
         for (int button : recordedButtons_) { auto s = defaultStep("mouseUp"); s["button"] = button; s["fixed"] = false; recorded_.append(s); }
-        steps_ = normalizeSteps(recorded_); recorded_ = {}; recorded_.squeeze();
-        recordedKeys_.clear(); recordedButtons_.clear(); changed();
+        auto normalized = normalizeSteps(recorded_);
+        recorded_.clear();
+        if (normalized.size() > MaxSteps) {
+            normalized.resize(MaxSteps);
+            trimmed = true;
+        }
+        if (!normalized.isEmpty()) {
+            checkpoint();
+            steps_ = std::move(normalized);
+            changed();
+        }
+        recordedKeys_.clear(); recordedButtons_.clear();
     }
     releaseInputs(); playing_ = false; currentStep_ = -1; clicker_->setMacroActive(false);
     if (dirty_) sessionTimer_.start();
-    emit stateChanged(); emit documentChanged(); reportProgress(true); setStatus("Stopped");
+    emit stateChanged(); emit documentChanged(); reportProgress(true); setStatus(trimmed ? "Recording trimmed to 50,000 steps" : "Stopped");
 }
 void MacroBackend::pickLocation() { POINT point{}; if (GetCursorPos(&point)) emit locationPicked(point.x, point.y); }

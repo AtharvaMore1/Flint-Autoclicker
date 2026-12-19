@@ -1,4 +1,5 @@
 #pragma once
+#include "PointerSampler.hpp"
 
 #include <QAbstractNativeEventFilter>
 #include <QElapsedTimer>
@@ -78,7 +79,8 @@ public:
     Q_INVOKABLE void newMacro();
     Q_INVOKABLE bool open(const QUrl& file);
     Q_INVOKABLE bool save(const QUrl& file = QUrl());
-    Q_INVOKABLE void startRecording();
+    Q_INVOKABLE void startRecording(bool includeMoves = false);
+    void recordMove(int x, int y);
     Q_INVOKABLE void play();
     Q_INVOKABLE void stop(bool fromButton = false);
     Q_INVOKABLE void pickLocation();
@@ -100,7 +102,7 @@ signals:
 private:
     struct Snapshot { QVariantList steps; QString name, path; int loops, loopGapMs; double speed; bool customSpeed; };
     struct Event {
-        enum Kind { Wait, Key, Mouse, Wheel } kind = Wait;
+        enum Kind { Wait, Key, Mouse, Wheel, Move } kind = Wait;
         double at = 0, interval = 0;
         int remaining = 1, repetition = 0, order = 0;
         int step = 0, key = 0, button = 0, x = 0, y = 0, amount = 0;
@@ -126,7 +128,9 @@ private:
     void tick();
     bool dispatch(const Event& event);
     void releaseInputs();
-    void appendRecorded(QVariantMap step);
+    PointerSampler sampler_;
+    void appendPoint(std::optional<PointerSampler::Point> point);
+    void appendRecorded(QVariantMap step, qint64 time = -1);
     QVariantList normalizeSteps(const QVariantList& input) const;
     void saveSession();
     bool readDocument(const QByteArray& bytes, bool session);
