@@ -110,7 +110,7 @@ jobs:
           cmake -S . -B build/mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
           cmake --build build/mac --parallel 3
           ctest --test-dir build/mac --output-on-failure
-          lipo -verify_arch arm64 x86_64 build/mac/FlintAutoClicker.app/Contents/MacOS/FlintAutoClicker
+          lipo build/mac/FlintAutoClicker.app/Contents/MacOS/FlintAutoClicker -verify_arch arm64 x86_64
       - name: Package and verify
         run: bash tools/package-mac.sh
       - uses: actions/upload-artifact@v4
