@@ -7,6 +7,34 @@ Basic.Pane {
     objectName: "macroPanel"
     property bool dark: true
     property var selectedIndices: []
+    component OptionToggle: Basic.CheckBox {
+        id: control
+        width: parent.width
+        padding: 0
+        spacing: 8
+        opacity: enabled ? 1 : 0.55
+        indicator: Rectangle {
+            implicitWidth: 30; implicitHeight: 17
+            y: (control.height - height) / 2
+            radius: 9
+            color: control.checked ? "#ee9954" : panel.dark ? "#48494d" : "#c4c6cb"
+            border.width: control.visualFocus ? 2 : 0
+            border.color: panel.ink
+            Rectangle {
+                width: 13; height: 13; radius: 7; y: 2
+                x: control.checked ? 15 : 2
+                color: "white"
+                Behavior on x { NumberAnimation { duration: 100 } }
+            }
+        }
+        contentItem: Text {
+            leftPadding: 38
+            text: control.text
+            color: panel.ink
+            font: control.font
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
     readonly property var stepModel: macro.steps
     readonly property int stepCount: stepModel.length
     readonly property int selectedIndex: selectedIndices.length ? selectedIndices[0] : -1
@@ -18,6 +46,8 @@ Basic.Pane {
     signal showRequested()
     readonly property color ink: dark ? "#e9eaeb" : "#222427"
     readonly property color muted: dark ? "#a0a2a5" : "#676b70"
+    readonly property bool onMac: Qt.platform.os === "osx" || Qt.platform.os === "macos"
+    function shortcutLabel(value) { return onMac ? value.replace(/Ctrl\+/g, "⌘").replace(/Shift\+/g, "⇧") : value }
     readonly property var actionTypes: ["click", "press", "hold", "scroll", "wait", "pointer"]
     readonly property var actionNames: ["Click", "Press key", "Hold input", "Scroll", "Wait", "Move pointer"]
     readonly property bool keyboardAction: draft.type === "press" || (draft.type === "hold" && draft.button === 0)
@@ -149,14 +179,14 @@ Basic.Pane {
                 width: 36; height: 32; dark: panel.dark; enabled: !macro.busy
                 Accessible.name: "Open macro"
                 FileGlyph { anchors.centerIn: parent; tint: panel.dark ? "#e9eaeb" : "#222427"; opacity: parent.enabled ? 1 : 0.4 }
-                Basic.ToolTip.visible: hovered; Basic.ToolTip.text: "Open macro (Ctrl+O)"
+                Basic.ToolTip.visible: hovered; Basic.ToolTip.text: panel.shortcutLabel("Open macro (Ctrl+O)")
                 onClicked: openDialog.open()
             }
             FlintButton {
                 width: 36; height: 32; dark: panel.dark; enabled: !macro.busy
                 Accessible.name: "Save macro"
                 FileGlyph { anchors.centerIn: parent; save: true; tint: panel.dark ? "#e9eaeb" : "#222427"; opacity: parent.enabled ? 1 : 0.4 }
-                Basic.ToolTip.visible: hovered; Basic.ToolTip.text: "Save macro (Ctrl+S)"
+                Basic.ToolTip.visible: hovered; Basic.ToolTip.text: panel.shortcutLabel("Save macro (Ctrl+S)")
                 onClicked: panel.saveFile()
             }
         }
@@ -195,18 +225,18 @@ Basic.Pane {
         id: editMenu
         objectName: "editMenu"
         ActionItem { text: "Edit step"; enabled: panel.selectedIndices.length === 1; onTriggered: panel.edit(panel.selectedIndex, "") }
-        ActionItem { text: "Copy"; keyHint: "Ctrl+C"; enabled: panel.selectedIndices.length > 0; onTriggered: macro.copySteps(panel.selectedIndices) }
-        ActionItem { text: "Cut"; keyHint: "Ctrl+X"; enabled: panel.selectedIndices.length > 0; onTriggered: panel.cutSelected() }
-        ActionItem { text: "Paste"; keyHint: "Ctrl+V / Ctrl+P"; enabled: macro.canPaste; onTriggered: panel.pasteSelected() }
-        ActionItem { text: "Duplicate"; keyHint: "Ctrl+D"; enabled: panel.selectedIndices.length > 0; onTriggered: panel.duplicateSelected() }
+        ActionItem { text: "Copy"; keyHint: panel.shortcutLabel("Ctrl+C"); enabled: panel.selectedIndices.length > 0; onTriggered: macro.copySteps(panel.selectedIndices) }
+        ActionItem { text: "Cut"; keyHint: panel.shortcutLabel("Ctrl+X"); enabled: panel.selectedIndices.length > 0; onTriggered: panel.cutSelected() }
+        ActionItem { text: "Paste"; keyHint: panel.shortcutLabel("Ctrl+V / Ctrl+P"); enabled: macro.canPaste; onTriggered: panel.pasteSelected() }
+        ActionItem { text: "Duplicate"; keyHint: panel.shortcutLabel("Ctrl+D"); enabled: panel.selectedIndices.length > 0; onTriggered: panel.duplicateSelected() }
         ActionItem { text: "Delete"; keyHint: "Del"; enabled: panel.selectedIndices.length > 0; onTriggered: panel.deleteSelected() }
         Basic.MenuSeparator {}
-        ActionItem { text: "Undo"; keyHint: "Ctrl+Z"; enabled: macro.canUndo; onTriggered: macro.undo() }
-        ActionItem { text: "Redo"; keyHint: "Ctrl+Y"; enabled: macro.canRedo; onTriggered: macro.redo() }
-        ActionItem { text: "Select all"; keyHint: "Ctrl+A"; enabled: panel.stepCount > 0; onTriggered: panel.selectAll() }
+        ActionItem { text: "Undo"; keyHint: panel.shortcutLabel("Ctrl+Z"); enabled: macro.canUndo; onTriggered: macro.undo() }
+        ActionItem { text: "Redo"; keyHint: panel.shortcutLabel("Ctrl+Y"); enabled: macro.canRedo; onTriggered: macro.redo() }
+        ActionItem { text: "Select all"; keyHint: panel.shortcutLabel("Ctrl+A"); enabled: panel.stepCount > 0; onTriggered: panel.selectAll() }
         Basic.MenuSeparator {}
         ActionItem { text: "New sequence"; onTriggered: { macro.newMacro(); panel.selectedIndices = [] } }
-        ActionItem { text: "Save as…"; keyHint: "Ctrl+Shift+S"; onTriggered: saveDialog.open() }
+        ActionItem { text: "Save as…"; keyHint: panel.shortcutLabel("Ctrl+Shift+S"); onTriggered: saveDialog.open() }
     }
 
     FlintCard {
@@ -285,7 +315,7 @@ Basic.Pane {
     FlintCard {
         id: playback
         anchors.bottom: parent.bottom
-        width: parent.width; height: 251
+        width: parent.width; height: 251 + (translate.visible ? 29 : 0)
         dark: panel.dark
         Column {
             anchors.fill: parent; anchors.margins: 10
@@ -349,7 +379,18 @@ Basic.Pane {
                 }
                 Text { width: 14; anchors.verticalCenter: parent.verticalCenter; text: "×"; color: panel.muted; font.pixelSize: 12 }
             }
-            Basic.CheckBox {
+            OptionToggle {
+                id: translate
+                visible: Qt.platform.os === "osx" || Qt.platform.os === "macos"
+                height: 22
+                enabled: !macro.busy
+                text: "Play Control as Command"
+                palette.windowText: panel.ink
+                palette.text: panel.ink
+                font.pixelSize: 12
+                onToggled: macro.translateCtrl = checked
+            }
+            OptionToggle {
                 id: recordMoves
                 objectName: "recordMouseMoves"
                 height: 22
@@ -369,7 +410,7 @@ Basic.Pane {
                 FlintButton { width: (parent.width - 12) / 3; height: 36; label: "Stop"; danger: macro.busy; dark: panel.dark; enabled: macro.busy; onClicked: macro.stop(true) }
             }
             Text { width: parent.width; text: macro.playing ? "Loop " + macro.currentLoop + (macro.loops > 0 ? " / " + macro.loops : "") + " · " + macro.status : macro.status; color: panel.muted; font.pixelSize: 11; elide: Text.ElideRight; Basic.ToolTip.visible: statusHover.hovered; Basic.ToolTip.text: text; HoverHandler { id: statusHover } }
-            Text { text: "F8 Record     F9 Play / stop     F10 Stop all"; color: panel.muted; font.pixelSize: 11 }
+            Text { text: "F8 Record     F9 Play / stop     F10 Stop all" + (translate.visible ? "     ·     Try Fn + F-key" : ""); color: panel.muted; font.pixelSize: 11 }
         }
     }
 

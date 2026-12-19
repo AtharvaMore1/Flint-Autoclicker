@@ -1,5 +1,10 @@
+#ifdef __APPLE__
+#include "../mac/Keys.hpp"
+#include <QCursor>
+#else
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #include <QAbstractNativeEventFilter>
 #include "Backend.hpp"
@@ -24,7 +29,11 @@
 
 namespace {
 constexpr int HOTKEY_ID = 1;
+#ifdef __APPLE__
+Backend* clicker = nullptr;
+#else
 constexpr ULONG_PTR FLINT_INPUT_TAG = 0x464C494E; // Identifies our generated input.
+#endif
 constexpr unsigned int MOD_BITS = MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN;
 
 QString settingsPath() {
@@ -64,10 +73,14 @@ QString keyName(unsigned int key) {
         case VK_DOWN: return QStringLiteral("Down Arrow");
         default: break;
     }
+#ifdef __APPLE__
+    return macLabel(key);
+#else
     wchar_t nativeName[64]{};
     const unsigned int scanCode = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
     if (scanCode && GetKeyNameTextW(static_cast<LONG>(scanCode << 16), nativeName, 64) > 0)
         return QString::fromWCharArray(nativeName);
+#endif
     return QStringLiteral("Key %1").arg(key);
 }
 
@@ -76,12 +89,20 @@ QString shortcutName(unsigned int key, unsigned int modifiers) {
     if (modifiers & MOD_CONTROL) result += QStringLiteral("Ctrl + ");
     if (modifiers & MOD_ALT) result += QStringLiteral("Alt + ");
     if (modifiers & MOD_SHIFT) result += QStringLiteral("Shift + ");
+    #ifdef __APPLE__
+    if (modifiers & MOD_WIN) result += QStringLiteral("Cmd + ");
+#else
     if (modifiers & MOD_WIN) result += QStringLiteral("Win + ");
+#endif
     return result + keyName(key);
 }
 
 unsigned int virtualKey(QKeyEvent* event) {
+#ifdef __APPLE__
+    if (int key=flintKey(event->nativeVirtualKey())) return key;
+#else
     if (event->nativeVirtualKey()) return event->nativeVirtualKey();
+#endif
     const int key = event->key();
     if (key >= Qt::Key_A && key <= Qt::Key_Z) return 'A' + key - Qt::Key_A;
     if (key >= Qt::Key_0 && key <= Qt::Key_9) return '0' + key - Qt::Key_0;
@@ -91,10 +112,17 @@ unsigned int virtualKey(QKeyEvent* event) {
 
 unsigned int modifiers(QKeyEvent* event) {
     unsigned int value = 0;
+#ifdef __APPLE__
+    if (event->modifiers() & Qt::ControlModifier) value |= MOD_WIN;
+    if (event->modifiers() & Qt::AltModifier) value |= MOD_ALT;
+    if (event->modifiers() & Qt::ShiftModifier) value |= MOD_SHIFT;
+    if (event->modifiers() & Qt::MetaModifier) value |= MOD_CONTROL;
+#else
     if (event->modifiers() & Qt::ControlModifier) value |= MOD_CONTROL;
     if (event->modifiers() & Qt::AltModifier) value |= MOD_ALT;
     if (event->modifiers() & Qt::ShiftModifier) value |= MOD_SHIFT;
     if (event->modifiers() & Qt::MetaModifier) value |= MOD_WIN;
+#endif
     return value;
 }
 
@@ -124,8 +152,12 @@ Backend::~Backend() {
     stopEngine(false);
     save();
     QCoreApplication::instance()->removeNativeEventFilter(this);
+#ifdef __APPLE__
+    unbindShortcut(1); clicker=nullptr;
+#else
     if (hotkeyRegistered_ && windowHandle_)
         UnregisterHotKey(static_cast<HWND>(windowHandle_), HOTKEY_ID);
+#endif
 }
 
 void Backend::load() {
@@ -256,6 +288,9 @@ void Backend::setHoldToClick(bool value) {
 }
 
 bool Backend::hotkeyStillPressed() const {
+#ifdef __APPLE__
+    return hotkeyHeld_; // Carbon delivers the release callback.
+#else
     const auto pressed = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
     const unsigned int mods = settings_.hotkeyModifiers;
     return pressed(static_cast<int>(settings_.hotkey)) &&
@@ -263,6 +298,7 @@ bool Backend::hotkeyStillPressed() const {
         (!(mods & MOD_ALT) || pressed(VK_MENU)) &&
         (!(mods & MOD_SHIFT) || pressed(VK_SHIFT)) &&
         (!(mods & MOD_WIN) || pressed(VK_LWIN) || pressed(VK_RWIN));
+#endif
 }
 
 void Backend::attachWindow(QQuickWindow* window) {
@@ -275,6 +311,19 @@ void Backend::attachWindow(QQuickWindow* window) {
 bool Backend::registerHotkey(unsigned int key, unsigned int modifiers) {
     if (!modifiers && key >= VK_F8 && key <= VK_F10) return false;
     if (!windowHandle_) return false;
+#ifdef __APPLE__
+    clicker=this;
+    hotkeyRegistered_=bindShortcut(1,key,modifiers,[](int,bool down) {
+        auto* b=clicker;
+        if (!b || !b->captureTarget_.isEmpty() || b->macroActive_) return;
+        if (!down) {
+            if (b->hotkeyHeld_) b->stop();
+        } else if (b->settings_.holdToClick) {
+            if (!b->running_) { b->start(); b->hotkeyHeld_=b->running(); }
+        } else b->toggle();
+    });
+    return hotkeyRegistered_;
+#else
     const HWND handle = static_cast<HWND>(windowHandle_);
     if (hotkeyRegistered_) {
         UnregisterHotKey(handle, HOTKEY_ID);
@@ -282,12 +331,17 @@ bool Backend::registerHotkey(unsigned int key, unsigned int modifiers) {
     }
     hotkeyRegistered_ = RegisterHotKey(handle, HOTKEY_ID, modifiers | MOD_NOREPEAT, key) != 0;
     return hotkeyRegistered_;
+#endif
 }
 
 void Backend::beginCapture(const QString& target) {
     if (running_) return;
     if (target == QStringLiteral("hotkey") && hotkeyRegistered_ && windowHandle_) {
+#ifdef __APPLE__
+        unbindShortcut(1);
+#else
         UnregisterHotKey(static_cast<HWND>(windowHandle_), HOTKEY_ID);
+#endif
         hotkeyRegistered_ = false;
     }
     captureTarget_ = target;
@@ -364,6 +418,9 @@ bool Backend::eventFilter(QObject* watched, QEvent* event) {
 }
 
 bool Backend::nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) {
+#ifdef __APPLE__
+    return false;
+#else
     if (eventType.startsWith("windows")) {
         const MSG* msg = static_cast<MSG*>(message);
         // Generated input must not activate our controls or edit focused fields.
@@ -399,14 +456,20 @@ bool Backend::nativeEventFilter(const QByteArray& eventType, void* message, qint
             return true;
         }
     }
+#endif
     return false;
 }
 
 void Backend::pickLocation() {
+#ifdef __APPLE__
+    const auto p=QCursor::pos();
+    settings_.x=p.x(); settings_.y=p.y();
+#else
     POINT cursor{};
     if (!GetCursorPos(&cursor)) { setStatus(QStringLiteral("Could not read cursor position")); return; }
     settings_.x = cursor.x;
     settings_.y = cursor.y;
+#endif
     settings_.fixedLocation = true;
     emit settingsChanged();
     save();
@@ -420,6 +483,24 @@ void Backend::setStatus(const QString& text) {
 }
 
 bool Backend::sendAction(const Settings& settings) {
+#ifdef __APPLE__
+    if (settings.action==3 && !settings.customMouseButton) {
+        int keys[]={VK_LCONTROL,VK_LMENU,VK_LSHIFT,VK_LWIN};
+        int bits[]={MOD_CONTROL,MOD_ALT,MOD_SHIFT,MOD_WIN};
+        for (int i=0;i<4;++i)
+            if ((settings.actionModifiers & bits[i]) && !postInput(KeyEventKind,keys[i],true,0,0,0,false)) {
+                releaseAll(); return false;
+            }
+        bool ok=postInput(KeyEventKind,settings.actionKey,true,0,0,0,false);
+        if (ok) ok=postInput(KeyEventKind,settings.actionKey,false,0,0,0,false);
+        releaseAll();
+        return ok;
+    }
+    int button=settings.action==3 ? settings.customMouseButton : settings.action+1;
+    if (!postInput(ButtonEventKind,button,true,settings.x,settings.y,0,settings.fixedLocation)) return false;
+    if (postInput(ButtonEventKind,button,false,0,0,0,false)) return true;
+    releaseAll(); return false;
+#else
     if (settings.action == 3 && settings.customMouseButton == 0) {
         INPUT inputs[10]{};
         UINT size = 0;
@@ -463,12 +544,16 @@ bool Backend::sendAction(const Settings& settings) {
     const UINT sent = SendInput(2, inputs, sizeof(INPUT));
     if (sent == 1) SendInput(1, &inputs[1], sizeof(INPUT));
     return sent == 2;
+#endif
 }
 
 void Backend::toggle() { if (running_) stop(); else start(); }
 void Backend::toggleFromButton() { toggle(); }
 
 void Backend::start() {
+#ifdef __APPLE__
+    if (!hasAccess()) { setStatus("Enable Accessibility in System Settings"); return; }
+#endif
     if (macroActive_) { setStatus(QStringLiteral("Stop the macro first")); return; }
     if (running_ || !windowHandle_) return;
     if (settings_.action == 3 && settings_.customMouseButton == 0 &&
@@ -481,11 +566,15 @@ void Backend::start() {
         return;
     }
     if (settings_.fixedLocation && (settings_.action != 3 || settings_.customMouseButton != 0)) {
+#ifdef __APPLE__
+        if (!QGuiApplication::screenAt({settings_.x,settings_.y})) {
+#else
         const int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
         const int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
         const int right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
         const int bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if (settings_.x < left || settings_.x >= right || settings_.y < top || settings_.y >= bottom) {
+#endif
             setStatus(QStringLiteral("Fixed position is outside your screens"));
             return;
         }
@@ -533,7 +622,7 @@ void Backend::start() {
             emit completedChanged();
             running_ = false;
             emit runningChanged();
-            setStatus(failed ? QStringLiteral("Input blocked by Windows") : QStringLiteral("Finished"));
+            setStatus(failed ? QStringLiteral("Input blocked by the system") : QStringLiteral("Finished"));
         }, Qt::QueuedConnection);
     });
 }
@@ -567,4 +656,17 @@ void Backend::resetDefaults() {
     else setStatus(QStringLiteral("Defaults restored"));
     emit settingsChanged();
     save();
+}
+
+bool Backend::permission(bool recording) const {
+#ifdef __APPLE__
+    return recording ? canListen() : hasAccess();
+#else
+    return true;
+#endif
+}
+void Backend::allow(bool recording) {
+#ifdef __APPLE__
+    requestAccess(recording);
+#endif
 }

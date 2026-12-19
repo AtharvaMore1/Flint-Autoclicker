@@ -1,5 +1,10 @@
+#ifdef __APPLE__
+#include "../mac/Keys.hpp"
+#include <QCursor>
+#else
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include "MacroBackend.hpp"
 #include "Backend.hpp"
 #include <QCoreApplication>
@@ -20,7 +25,11 @@
 #include <cmath>
 
 namespace {
+#ifdef __APPLE__
+MacroBackend* controls=nullptr;
+#else
 constexpr ULONG_PTR InputTag = 0x464C494E;
+#endif
 constexpr int MaxSteps = 50000;
 constexpr int MaxUndoStepReferences = 200000;
 constexpr qint64 MaxFileSize = 64 * 1024 * 1024;
@@ -34,6 +43,9 @@ QString sessionPath() {
     return folder + "/macro-session.json";
 }
 bool reserved(int key) { return key == VK_F8 || key == VK_F9 || key == VK_F10; }
+#ifdef __APPLE__
+
+#else
 LRESULT CALLBACK keyboardProc(int code, WPARAM message, LPARAM data) {
     if (code == HC_ACTION && recorder) {
         const auto* key = reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
@@ -69,12 +81,17 @@ LRESULT CALLBACK mouseProc(int code, WPARAM message, LPARAM data) {
     }
     return CallNextHookEx(nullptr, code, message, data);
 }
+#endif
 QString keyLabel(int key) {
     if (key >= VK_F1 && key <= VK_F24) return QString("F%1").arg(key - VK_F1 + 1);
+#ifdef __APPLE__
+    return macLabel(key);
+#else
     wchar_t text[80]{};
     if (GetKeyNameTextW(MapVirtualKeyW(key, MAPVK_VK_TO_VSC) << 16, text, 80))
         return QString::fromWCharArray(text);
     return QString("Key %1").arg(key);
+#endif
 }
 QString buttonLabel(int button) {
     return QStringList{"Keyboard", "Left mouse", "Middle mouse", "Right mouse", "Mouse 4", "Mouse 5"}.value(button);
@@ -87,7 +104,14 @@ bool parseShortcut(const QString& text, QList<int>& keys) {
                                      {"right ctrl", VK_RCONTROL}, {"left shift", VK_LSHIFT},
                                      {"right shift", VK_RSHIFT}, {"left alt", VK_LMENU}, {"right alt", VK_RMENU}};
     if (modifiers.contains(single)) { keys.append(modifiers[single]); return true; }
-    const auto sequence = QKeySequence::fromString(text, QKeySequence::PortableText);
+    QString shortcut=text;
+#ifdef __APPLE__
+    if (single=="command" || single=="cmd") { keys.append(VK_LWIN); return true; }
+    shortcut.replace("Command+","Meta+",Qt::CaseInsensitive);
+    shortcut.replace("Cmd+","Meta+",Qt::CaseInsensitive);
+    shortcut.replace("Option+","Alt+",Qt::CaseInsensitive);
+#endif
+    const auto sequence = QKeySequence::fromString(shortcut, QKeySequence::PortableText);
     if (sequence.count() != 1) return false;
     const auto combination = sequence[0];
     const int qtKey = combination.key();
@@ -114,11 +138,23 @@ bool parseShortcut(const QString& text, QList<int>& keys) {
         case Qt::Key_Down: key = VK_DOWN; break;
         default:
             if (qtKey > 0 && qtKey < 128) {
+#ifdef __APPLE__
+                const QString plain=";=,-./`[\\]'";
+                const QString shifted=":+<_>?~{|}\""; // shifted punctuation below
+                const int codes[]={186,187,188,189,190,191,192,219,220,221,222};
+                int index=plain.indexOf(QChar(qtKey));
+                if (index<0) {
+                    index=shifted.indexOf(QChar(qtKey));
+                    if (index>=0) keys.append(VK_SHIFT);
+                }
+                if (index>=0) key=codes[index];
+#else
                 const SHORT translated = VkKeyScanW(static_cast<wchar_t>(qtKey));
                 if (translated != -1) {
                     key = LOBYTE(translated);
                     if (HIBYTE(translated) & 1) keys.append(VK_SHIFT);
                 }
+#endif
             }
         }
     }
@@ -157,17 +193,43 @@ MacroBackend::~MacroBackend() {
     stop();
     saveSession();
     QCoreApplication::instance()->removeNativeEventFilter(this);
+#ifdef __APPLE__
+    for (int i=2;i<=4;++i) unbindShortcut(i);
+    controls=nullptr;
+#else
     for (int id = 2; id <= 4; ++id) if (window_) UnregisterHotKey(static_cast<HWND>(window_), id);
+#endif
 }
 void MacroBackend::attachWindow(QQuickWindow* window) {
     window_ = reinterpret_cast<void*>(window->winId());
     QStringList unavailable;
+#ifdef __APPLE__
+    controls=this;
+    for (int i=2;i<=4;++i) {
+        if (!bindShortcut(i,VK_F8+i-2,0,[](int slot,bool down) {
+            auto* m=controls;
+            if (!m || !down) return;
+            if (slot==4) { m->stop(); m->clicker_->stop(); return; }
+            if (m->editorOpen_ || !m->clicker_->captureTarget().isEmpty()) return;
+            if (slot==2) {
+                if (m->recording_) m->stop();
+                else if (!m->playing_) emit m->recordRequested();
+            } else if (!m->recording_) {
+                if (m->playing_) m->stop(); else m->play();
+            }
+        })) unavailable.append(QString("F%1").arg(i+6));
+    }
+#else
     for (int id = 2; id <= 4; ++id)
         if (!RegisterHotKey(static_cast<HWND>(window_), id, MOD_NOREPEAT, VK_F8 + id - 2))
             unavailable.append(QString("F%1").arg(id + 6));
+#endif
     if (!unavailable.isEmpty()) setStatus("Hotkey unavailable: " + unavailable.join(", ") + ". Use the buttons.");
 }
 bool MacroBackend::nativeEventFilter(const QByteArray& type, void* message, qintptr* result) {
+#ifdef __APPLE__
+    return false;
+#else
     if (!type.startsWith("windows")) return false;
     auto* msg = static_cast<MSG*>(message);
     if (msg->message != WM_HOTKEY || msg->wParam < 2 || msg->wParam > 4) return false;
@@ -180,6 +242,7 @@ bool MacroBackend::nativeEventFilter(const QByteArray& type, void* message, qint
     else if (!recording_) { if (playing_) stop(); else play(); }
     if (result) *result = 0;
     return true;
+#endif
 }
 void MacroBackend::setStatus(const QString& text) { status_ = text; emit statusChanged(); }
 MacroBackend::Snapshot MacroBackend::snapshot() const { return {steps_, name_, path_, loops_, loopGapMs_, speed_, customSpeed_}; }
@@ -231,7 +294,12 @@ void MacroBackend::setPresetSpeed(double value) {
     checkpoint(); speed_ = value; customSpeed_ = false; changed(false);
 }
 QVariantMap MacroBackend::defaultStep(const QString& type) const {
+#ifdef __APPLE__
+    const auto pos=QCursor::pos();
+    struct { int x,y; } cursor{pos.x(),pos.y()};
+#else
     POINT cursor{}; GetCursorPos(&cursor);
+#endif
     return {{"type", type}, {"key", "E"}, {"keyCode", int('E')}, {"extended", false},
             {"button", type == "hold" ? 0 : 1}, {"x", int(cursor.x)}, {"y", int(cursor.y)},
             {"fixed", true}, {"keyLocation", false}, {"durationMs", 500}, {"delayMs", 0}, {"count", 1},
@@ -444,6 +512,22 @@ void MacroBackend::saveSession() {
 void MacroBackend::startRecording(bool includeMoves) {
     if (busy()) return;
     clicker_->stop();
+#ifdef __APPLE__
+    if (!listenForInput([](int kind,int code,bool down,int x,int y,int amount) {
+        auto* m=recorder;
+        if (!m) return;
+        switch (kind) {
+            case KeyEventKind: m->recordKeyboard(code,down,extendedKey(code)); break;
+            case MoveEventKind: m->recordMove(x,y); break;
+            case WheelEventKind: m->recordMouse(0,false,x,y,amount,code!=0); break;
+            case ButtonEventKind: m->recordMouse(code,down,x,y,0,false); break;
+            default:
+                QTimer::singleShot(0,m,[m] {
+                    if (m->recording_) { m->stop(); m->setStatus("Recording interrupted by macOS"); }
+                });
+        }
+    })) { setStatus("Enable Input Monitoring and reopen Flint"); return; }
+#else
     keyboardHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, GetModuleHandleW(nullptr), 0);
     mouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, GetModuleHandleW(nullptr), 0);
     if (!keyboardHook_ || !mouseHook_) {
@@ -451,6 +535,7 @@ void MacroBackend::startRecording(bool includeMoves) {
         if (mouseHook_) UnhookWindowsHookEx(static_cast<HHOOK>(mouseHook_));
         keyboardHook_ = mouseHook_ = nullptr; setStatus("Windows could not start the recorder"); return;
     }
+#endif
     recorded_.clear(); recordedKeys_.clear(); recordedButtons_.clear();
     sampler_ = PointerSampler(includeMoves);
     lastRecordTime_ = 0; recordClock_.start();
@@ -490,14 +575,22 @@ void MacroBackend::recordKeyboard(unsigned int key, bool down, bool extended) {
 }
 void MacroBackend::recordMouse(int button, bool down, int x, int y, int wheel, bool horizontal) {
     if (!recording_ || (!button && !wheel)) return; // Pointer movement is never an action.
+#ifdef __APPLE__
+    auto* target=QGuiApplication::topLevelAt({x,y});
+#else
     const HWND target = GetAncestor(WindowFromPoint(POINT{x, y}), GA_ROOT);
+#endif
     if (button && down && recordedButtons_.contains(button)) return;
     if (button && !down && !recordedButtons_.contains(button)) return;
     if (button) { if (down) recordedButtons_.insert(button); else recordedButtons_.erase(button); }
     auto step = defaultStep(wheel ? "scroll" : (down ? "mouseDown" : "mouseUp"));
     step["x"] = x; step["y"] = y; step["durationMs"] = 0;
     if (button) step["button"] = button;
+#ifdef __APPLE__
+    step["_ownWindow"]=target && reinterpret_cast<void*>(target->winId())==window_;
+#else
     step["_ownWindow"] = window_ && target == static_cast<HWND>(window_);
+#endif
     if (wheel) { step["amount"] = wheel; step["horizontal"] = horizontal; }
     appendRecorded(step);
 }
@@ -607,6 +700,13 @@ bool MacroBackend::compile() {
                 QList<int> keys;
                 if (s["recordedKey"].toBool()) keys.append(s["keyCode"].toInt());
                 else parseShortcut(s["key"].toString(), keys);
+#ifdef __APPLE__
+                for (int& key:keys) {
+                    if (translateCtrl && (key==VK_CONTROL || key==VK_LCONTROL || key==VK_RCONTROL))
+                        key=key==VK_RCONTROL ? VK_RWIN : VK_LWIN;
+                    if (macKey(key)<0) { setStatus(QString("Unsupported Mac key at step %1").arg(index+1)); return false; }
+                }
+#endif
                 base.kind = Event::Key;
                 for (int j = 0; j < keys.size(); ++j) {
                     base.key = keys[j]; base.extended = s["recordedKey"].toBool() ? s["extended"].toBool() : extendedKey(base.key);
@@ -624,6 +724,12 @@ bool MacroBackend::compile() {
 }
 bool MacroBackend::dispatch(const Event& event) {
     if (event.kind == Event::Wait) return true;
+#ifdef __APPLE__
+    int kind=event.kind==Event::Key ? KeyEventKind : event.kind==Event::Wheel ? WheelEventKind :
+             event.kind==Event::Move ? MoveEventKind : ButtonEventKind;
+    int code=kind==KeyEventKind ? event.key : kind==WheelEventKind ? int(event.horizontal) : event.button;
+    return postInput(kind,code,event.down,event.x,event.y,event.amount,event.positioned);
+#else
     if (event.positioned) {
         const int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
         if (event.x < left || event.y < top || event.x >= left + GetSystemMetrics(SM_CXVIRTUALSCREEN) || event.y >= top + GetSystemMetrics(SM_CYVIRTUALSCREEN)) return false;
@@ -649,14 +755,22 @@ bool MacroBackend::dispatch(const Event& event) {
     if (event.kind == Event::Key) { if (event.down) heldKeys_[event.key] = event.extended; else heldKeys_.erase(event.key); }
     if (event.kind == Event::Mouse) { if (event.down) heldButtons_.insert(event.button); else heldButtons_.erase(event.button); }
     return true;
+#endif
 }
 void MacroBackend::releaseInputs() {
+#ifdef __APPLE__
+    if (playing_) releaseAll();
+#else
     const auto keys = heldKeys_; const auto buttons = heldButtons_;
     for (const auto& [key, extended] : keys) { Event e; e.kind = Event::Key; e.key = key; e.extended = extended; dispatch(e); }
     for (int button : buttons) { Event e; e.kind = Event::Mouse; e.button = button; dispatch(e); }
     heldKeys_.clear(); heldButtons_.clear();
+#endif
 }
 void MacroBackend::play() {
+#ifdef __APPLE__
+    if (!hasAccess()) { setStatus("Enable Accessibility in System Settings"); return; }
+#endif
     if (busy()) return;
     if (speed_ <= 0) { setStatus("Choose a speed above 0 to play"); return; }
     if (steps_.isEmpty()) { setStatus("Add or record some steps first"); return; }
@@ -702,8 +816,12 @@ void MacroBackend::stop(bool fromButton) {
     if (recording_) {
         appendPoint(sampler_.flush());
         recording_ = false; recorder = nullptr;
+#ifdef __APPLE__
+        stopListening();
+#else
         UnhookWindowsHookEx(static_cast<HHOOK>(keyboardHook_)); UnhookWindowsHookEx(static_cast<HHOOK>(mouseHook_));
         keyboardHook_ = mouseHook_ = nullptr;
+#endif
         // The Stop button itself must not become part of the recorded sequence.
         if (fromButton && !recorded_.isEmpty()) {
             bool foundRelease = false;
@@ -747,4 +865,8 @@ void MacroBackend::stop(bool fromButton) {
     if (dirty_) sessionTimer_.start();
     emit stateChanged(); emit documentChanged(); reportProgress(true); setStatus(trimmed ? "Recording trimmed to 50,000 steps" : "Stopped");
 }
+#ifdef __APPLE__
+void MacroBackend::pickLocation() { auto p=QCursor::pos(); emit locationPicked(p.x(),p.y()); }
+#else
 void MacroBackend::pickLocation() { POINT point{}; if (GetCursorPos(&point)) emit locationPicked(point.x, point.y); }
+#endif

@@ -92,6 +92,8 @@ public:
     Q_INVOKABLE void stop();
     Q_INVOKABLE void resetDefaults();
     Q_INVOKABLE void save();
+    Q_INVOKABLE bool permission(bool recording) const;
+    Q_INVOKABLE void allow(bool recording);
 
     bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) override;
 

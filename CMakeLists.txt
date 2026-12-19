@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(FlintAutoClicker VERSION 0.3.3 LANGUAGES CXX)
+project(FlintAutoClicker VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,5 +63,34 @@ target_link_libraries(FlintAutoClicker PRIVATE
     Qt6::Quick
     Qt6::Qml
     Qt6::QuickControls2
-    user32
 )
+if(APPLE)
+    target_sources(FlintAutoClicker PRIVATE mac/Input.cpp)
+    target_link_libraries(FlintAutoClicker PRIVATE "-framework Carbon" "-framework ApplicationServices")
+    set_target_properties(FlintAutoClicker PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_GUI_IDENTIFIER com.atharvamore.FlintAutoClicker
+        MACOSX_BUNDLE_BUNDLE_NAME FlintAutoClicker
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
+elseif(WIN32)
+    target_link_libraries(FlintAutoClicker PRIVATE user32)
+endif()
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(PointerSamplerTest tests/PointerSampler.cpp)
+    add_test(NAME PointerSampler COMMAND PointerSamplerTest)
+    if(APPLE)
+        add_executable(MacInputTest tests/MacInput.cpp)
+        target_link_libraries(MacInputTest PRIVATE "-framework Carbon" "-framework ApplicationServices")
+        add_test(NAME MacInput COMMAND MacInputTest)
+    endif()
+endif()
+if(APPLE AND BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(MacIntegration tests/MacIntegration.cpp src/Backend.cpp src/MacroBackend.cpp)
+    target_link_libraries(MacIntegration PRIVATE Qt6::Test Qt6::Quick Qt6::QuickControls2)
+    add_test(NAME MacIntegration COMMAND MacIntegration)
+    set_tests_properties(MacIntegration PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+endif()

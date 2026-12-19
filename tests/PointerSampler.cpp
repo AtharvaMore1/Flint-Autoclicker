@@ -1,3 +1,4 @@
+#undef NDEBUG
 #include "../src/PointerSampler.hpp"
 #include <cassert>
 

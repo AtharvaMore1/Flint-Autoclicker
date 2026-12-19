@@ -1,4 +1,4 @@
-name: Build Windows app
+name: Build Flint
 
 on:
   push:
@@ -31,6 +31,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/ucrt64
           cmake --build build
+          ctest --test-dir build --output-on-failure
       - name: Package Windows app
         run: python tools/package.py
       - name: Check packaged app starts without Qt installed
@@ -96,45 +97,50 @@ jobs:
           path: build/portable/FlintAutoClicker.exe
           if-no-files-found: error
 
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.9.3'
+          cache: true
+      - name: Build and test universal macOS app
+        run: |
+          cmake -S . -B build/mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          cmake --build build/mac --parallel 3
+          ctest --test-dir build/mac --output-on-failure
+          lipo -verify_arch arm64 x86_64 build/mac/FlintAutoClicker.app/Contents/MacOS/FlintAutoClicker
+      - name: Package and verify
+        run: bash tools/package-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlintAutoClicker-macos
+          path: dist/FlintAutoClicker.dmg
+          if-no-files-found: error
+
   release:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    concurrency: flint-windows-release
-    needs: build
-    runs-on: windows-latest
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))
+    needs: [build, macos]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: FlintAutoClicker-portable-exe
-          path: portable
-      - name: Publish Windows release
-        shell: pwsh
+          pattern: FlintAutoClicker-*
+          merge-multiple: true
+      - name: Publish both platforms
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
         run: |
-          if ($env:GITHUB_REF -eq 'refs/heads/main') {
-            $head = gh api "repos/$env:GH_REPO/commits/main" --jq .sha
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot verify main.' }
-            if ($head -ne $env:GITHUB_SHA) { Write-Output 'Superseded by a newer commit.'; exit 0 }
-          }
-          gh release view "$env:RELEASE_TAG" --json tagName 2>$null
-          if ($LASTEXITCODE -eq 0) { Write-Output 'Already published.'; exit 0 }
-          $notes = @'
-          ## FlintAutoClicker for Windows
-
-          - Customizable autoclicker with toggle and hold hotkeys.
-          - Mouse and keyboard macro recording with optional pointer movement, sequence editing, and save/load.
-          - Continuous or counted playback, custom speed, and loop gaps.
-          - Light/dark themes and remembered settings.
-
-          ### Download
-
-          Download FlintAutoClicker.exe below and double-click to open it. No installation, manual extraction, Qt installation, or administrator access is needed. The first launch automatically prepares its supporting files; later launches reuse them.
-
-          '@
-          $notes | Set-Content -Path release-notes.md -Encoding utf8
-          gh release create "$env:RELEASE_TAG" "portable/FlintAutoClicker.exe" --repo "$env:GH_REPO" --target "$env:GITHUB_SHA" --latest --title "FlintAutoClicker $env:RELEASE_TAG" --notes-file release-notes.md
-          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the release.' }
+          tag="$GITHUB_REF_NAME"
+          flags=(--verify-tag)
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            tag=$(jq -r '.head_commit.message | split("\n")[0] | ltrimstr("Release ")' "$GITHUB_EVENT_PATH")
+            flags=(--target "$GITHUB_SHA")
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
+          if [[ "$tag" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$tag" FlintAutoClicker.exe FlintAutoClicker.dmg --title "FlintAutoClicker $tag" --generate-notes --notes "The macOS app is ad-hoc signed and has not been notarized by Apple." "${flags[@]}"

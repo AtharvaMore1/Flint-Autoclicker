@@ -17,6 +17,7 @@ class QQuickWindow;
 
 class MacroBackend final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
+    Q_PROPERTY(bool translateCtrl MEMBER translateCtrl)
     Q_PROPERTY(QVariantList steps READ steps NOTIFY stepsChanged)
     Q_PROPERTY(QString name READ name WRITE setName NOTIFY documentChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY documentChanged)
@@ -86,7 +87,7 @@ public:
     Q_INVOKABLE void pickLocation();
     bool nativeEventFilter(const QByteArray&, void*, qintptr*) override;
 
-    // Called only by the Windows low-level hooks, on the GUI thread.
+    // Called only by the native input callbacks, on the GUI thread.
     void recordKeyboard(unsigned int key, bool down, bool extended);
     void recordMouse(int button, bool down, int x, int y, int wheel, bool horizontal);
 signals:
@@ -138,6 +139,7 @@ private:
     QString summary(const QVariantMap& step) const;
     QList<int> selectedRows(const QVariantList& indices) const;
 
+    bool translateCtrl=false;
     Backend* clicker_;
     void* window_ = nullptr;
     void* keyboardHook_ = nullptr;

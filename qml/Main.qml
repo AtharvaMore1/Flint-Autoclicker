@@ -11,7 +11,8 @@ Basic.ApplicationWindow {
     maximumHeight: desiredHeight
     visible: false
     title: "FlintAutoClicker"
-    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    readonly property bool macOS: Qt.platform.os === "osx" || Qt.platform.os === "macos"
+    flags: Qt.Window | Qt.WindowStaysOnTopHint | (macOS ? Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.WindowMinimizeButtonHint : Qt.FramelessWindowHint)
     color: "transparent"
     background: Rectangle {
         radius: 10
@@ -69,9 +70,10 @@ Basic.ApplicationWindow {
             anchors.top: parent.top
             anchors.topMargin: 5
             spacing: 4
+            FlintButton { visible: root.macOS; width: 72; height: 30; label: "Access"; dark: backend.dark; quiet: true; enabled: !macro.busy && !backend.running; onClicked: access.open() }
             FlintButton { width: 34; height: 30; label: backend.dark ? "☀" : "☾"; dark: backend.dark; quiet: true; onClicked: backend.dark = !backend.dark }
-            FlintButton { width: 34; height: 30; label: "−"; dark: backend.dark; quiet: true; onClicked: root.showMinimized() }
-            FlintButton { width: 34; height: 30; label: "×"; dark: backend.dark; quiet: true; destructiveHover: true; onClicked: root.close() }
+            FlintButton { visible: !root.macOS; width: 34; height: 30; label: "−"; dark: backend.dark; quiet: true; onClicked: root.showMinimized() }
+            FlintButton { visible: !root.macOS; width: 34; height: 30; label: "×"; dark: backend.dark; quiet: true; destructiveHover: true; onClicked: root.close() }
         }
         HeaderTabs {
             anchors.left: parent.left
@@ -356,6 +358,47 @@ Basic.ApplicationWindow {
                 color: "#202123"
                 Text { id: hint; anchors.centerIn: parent; text: "Click anywhere to choose a location · Esc to cancel"; color: "#ffffff"; font.pixelSize: 13 }
             }
+        }
+    }
+
+    Component.onCompleted: {
+        if (macOS && !backend.permission(false)) access.open()
+    }
+    Basic.Popup {
+        id: access
+        anchors.centerIn: parent
+        width: 356
+        padding: 20
+        modal: true
+        property bool posting: false
+        property bool listening: false
+        function refresh() {
+            posting = backend.permission(false)
+            listening = backend.permission(true)
+        }
+        onOpened: refresh()
+        Timer { interval: 1200; running: access.visible; repeat: true; onTriggered: access.refresh() }
+        background: Rectangle { radius: 14; color: backend.dark ? "#242528" : "white"; border.color: root.muted }
+        contentItem: Column {
+            spacing: 12
+            Text { text: "Mac permissions"; font.pixelSize: 20; font.bold: true; color: root.ink }
+            Text { width: parent.width; wrapMode: Text.WordWrap; color: root.ink; text: "Accessibility lets Flint click and play macros. Input Monitoring is only needed to record keyboard and mouse input. Recordings stay on this Mac unless you share them." }
+            Repeater {
+                model: ["Accessibility", "Input Monitoring"]
+                FlintButton {
+                    required property int index
+                    required property string modelData
+                    width: parent.width; height: 36; dark: backend.dark
+                    enabled: !(index ? access.listening : access.posting)
+                    label: modelData + (enabled ? "  ↗" : "  ✓")
+                    onClicked: {
+                        backend.allow(index === 1)
+                        Qt.openUrlExternally("x-apple.systempreferences:com.apple.preference.security?Privacy_" + (index ? "ListenEvent" : "Accessibility"))
+                    }
+                }
+            }
+            Text { width: parent.width; wrapMode: Text.WordWrap; color: root.muted; text: "If macOS asks, quit and reopen Flint. You can return here anytime with Access." }
+            FlintButton { width: parent.width; height: 36; dark: backend.dark; primary: true; label: access.posting ? "Done" : "Continue without access"; onClicked: access.close() }
         }
     }
 }
