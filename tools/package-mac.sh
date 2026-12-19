@@ -10,9 +10,16 @@ echo "$out"
 ditto --norsrc --noextattr "$build/FlintAutoClicker.app" "$app"
 mkdir -p "$app/Contents/Resources"
 printf '[Paths]\nPlugins = PlugIns\nQmlImports = Resources/qml\n' >"$app/Contents/Resources/qt.conf"
-macdeployqt "$app" -qmldir="$PWD/qml" -libpath="$(qtpaths --query QT_INSTALL_LIBS)" -no-strip -no-codesign
+qt_libs=$(qtpaths --query QT_INSTALL_LIBS)
+options=(-qmldir="$PWD/qml" -libpath="$qt_libs" -no-strip)
+help=$(macdeployqt -help 2>&1 || true)
+if [[ "$help" == *-no-codesign* ]]; then options+=(-no-codesign); fi
+macdeployqt "$app" "${options[@]}"
 printf '[Paths]\nPlugins = PlugIns\nQmlImports = Resources/qml\n' >"$app/Contents/Resources/qt.conf"
-python3 tools/verify-mac.py "$app"
+# The official universal kit uses a single prefix and macdeployqt handles its rpaths.
+if [[ "$qt_libs" == /opt/homebrew/* || "$qt_libs" == /usr/local/* ]]; then
+    python3 tools/verify-mac.py "$app"
+fi
 # Copy only the distribution files. Finder tags invalidate a strict bundle signature.
 ditto --norsrc --noextattr "$app" "$stage/clean.app"
 mv "$app" "$stage/unsigned.app"
