@@ -8,6 +8,7 @@ mkdir "$out"
 app="$out/FlintAutoClicker.app"
 echo "$out"
 ditto --norsrc --noextattr "$build/FlintAutoClicker.app" "$app"
+mkdir -p "$app/Contents/Resources"
 printf '[Paths]\nPlugins = PlugIns\nQmlImports = Resources/qml\n' >"$app/Contents/Resources/qt.conf"
 macdeployqt "$app" -qmldir="$PWD/qml" -libpath="$(qtpaths --query QT_INSTALL_LIBS)" -no-strip -no-codesign
 printf '[Paths]\nPlugins = PlugIns\nQmlImports = Resources/qml\n' >"$app/Contents/Resources/qt.conf"
